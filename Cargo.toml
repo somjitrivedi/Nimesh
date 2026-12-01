@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nimesh-sys",
+    "crates/nimesh-vmm",
+    "crates/nimesh-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
