@@ -1,10 +1,6 @@
-use nimesh_sys::os::Mmap;
 use std::fmt;
-use std::ptr;
 
 pub const PAGE_SIZE: u64 = 4096;
-pub const LEGACY_HOLE_START: u64 = 0xA_0000;
-pub const LEGACY_HOLE_END: u64 = 0x10_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryError {
@@ -14,7 +10,6 @@ pub enum MemoryError {
     Overlap { first: u64, second: u64 },
     TooLarge { guest_addr: u64, size: u64 },
     OutOfRange { addr: u64, len: usize },
-    Map(String),
 }
 
 impl fmt::Display for MemoryError {
@@ -39,14 +34,13 @@ impl fmt::Display for MemoryError {
                 f,
                 "access of {len} bytes at 0x{addr:x} is outside guest memory"
             ),
-            MemoryError::Map(m) => write!(f, "cannot map guest memory: {m}"),
         }
     }
 }
 
 pub struct Region {
     guest_addr: u64,
-    mmap: Mmap,
+    bytes: Box<[u8]>,
 }
 
 impl Region {
@@ -55,19 +49,15 @@ impl Region {
     }
 
     pub fn len(&self) -> u64 {
-        self.mmap.len() as u64
+        self.bytes.len() as u64
     }
 
     pub fn is_empty(&self) -> bool {
-        self.mmap.is_empty()
+        self.bytes.is_empty()
     }
 
     pub fn end(&self) -> u64 {
         self.guest_addr + self.len()
-    }
-
-    pub fn host_addr(&self) -> u64 {
-        self.mmap.as_ptr() as u64
     }
 }
 
@@ -76,17 +66,6 @@ pub struct GuestMemory {
 }
 
 impl GuestMemory {
-    pub fn pc_layout(total: u64) -> Vec<(u64, u64)> {
-        if total <= LEGACY_HOLE_START {
-            vec![(0, total)]
-        } else {
-            vec![
-                (0, LEGACY_HOLE_START),
-                (LEGACY_HOLE_END, total - LEGACY_HOLE_START),
-            ]
-        }
-    }
-
     pub fn new(layout: &[(u64, u64)]) -> Result<GuestMemory, MemoryError> {
         if layout.is_empty() {
             return Err(MemoryError::Empty);
@@ -100,7 +79,7 @@ impl GuestMemory {
             if guest_addr % PAGE_SIZE != 0 || size % PAGE_SIZE != 0 {
                 return Err(MemoryError::Unaligned { guest_addr, size });
             }
-            if guest_addr.checked_add(size).is_none() || size > usize::MAX as u64 {
+            if guest_addr.checked_add(size).is_none() || size > isize::MAX as u64 {
                 return Err(MemoryError::TooLarge { guest_addr, size });
             }
         }
@@ -112,11 +91,13 @@ impl GuestMemory {
                 });
             }
         }
-        let mut regions = Vec::with_capacity(sorted.len());
-        for (guest_addr, size) in sorted {
-            let mmap = Mmap::anonymous(size as usize).map_err(|e| MemoryError::Map(e.to_string()))?;
-            regions.push(Region { guest_addr, mmap });
-        }
+        let regions = sorted
+            .into_iter()
+            .map(|(guest_addr, size)| Region {
+                guest_addr,
+                bytes: vec![0u8; size as usize].into_boxed_slice(),
+            })
+            .collect();
         Ok(GuestMemory { regions })
     }
 
@@ -128,27 +109,26 @@ impl GuestMemory {
         self.regions.iter().map(Region::len).sum()
     }
 
-    fn locate(&self, addr: u64, len: usize) -> Result<*mut u8, MemoryError> {
+    fn locate(&self, addr: u64, len: usize) -> Result<(usize, usize), MemoryError> {
         let out_of_range = MemoryError::OutOfRange { addr, len };
         let end = addr.checked_add(len as u64).ok_or(out_of_range.clone())?;
-        let region = self
+        let index = self
             .regions
             .iter()
-            .find(|r| addr >= r.guest_addr && end <= r.end())
+            .position(|r| addr >= r.guest_addr && end <= r.end())
             .ok_or(out_of_range)?;
-        let offset = (addr - region.guest_addr) as usize;
-        Ok(unsafe { region.mmap.as_ptr().add(offset) })
+        Ok((index, (addr - self.regions[index].guest_addr) as usize))
     }
 
-    pub fn write(&self, addr: u64, data: &[u8]) -> Result<(), MemoryError> {
-        let dst = self.locate(addr, data.len())?;
-        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len()) };
+    pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), MemoryError> {
+        let (index, offset) = self.locate(addr, data.len())?;
+        self.regions[index].bytes[offset..offset + data.len()].copy_from_slice(data);
         Ok(())
     }
 
     pub fn read(&self, addr: u64, buf: &mut [u8]) -> Result<(), MemoryError> {
-        let src = self.locate(addr, buf.len())?;
-        unsafe { ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), buf.len()) };
+        let (index, offset) = self.locate(addr, buf.len())?;
+        buf.copy_from_slice(&self.regions[index].bytes[offset..offset + buf.len()]);
         Ok(())
     }
 
@@ -163,42 +143,28 @@ impl GuestMemory {
 mod tests {
     use super::*;
 
-    #[test]
-    fn small_memory_is_one_region() {
-        assert_eq!(GuestMemory::pc_layout(0x10000), vec![(0, 0x10000)]);
-        assert_eq!(GuestMemory::pc_layout(LEGACY_HOLE_START), vec![(0, LEGACY_HOLE_START)]);
-    }
-
-    #[test]
-    fn large_memory_skips_the_legacy_hole() {
-        let layout = GuestMemory::pc_layout(2 << 20);
-        assert_eq!(
-            layout,
-            vec![(0, LEGACY_HOLE_START), (LEGACY_HOLE_END, (2 << 20) - LEGACY_HOLE_START)]
-        );
-        let total: u64 = layout.iter().map(|(_, s)| s).sum();
-        assert_eq!(total, 2 << 20);
-    }
+    const RAM: u64 = 0x8000_0000;
 
     #[test]
     fn round_trips_bytes_in_each_region() {
-        let mem = GuestMemory::new(&GuestMemory::pc_layout(2 << 20)).unwrap();
+        let mut mem = GuestMemory::new(&[(RAM, 0x10_0000), (0x1000, 0x1000)]).unwrap();
         assert_eq!(mem.regions().len(), 2);
-        assert_eq!(mem.total_size(), 2 << 20);
-        mem.write(0x1000, b"nimesh").unwrap();
-        mem.write(0x10_0010, &[1, 2, 3]).unwrap();
-        assert_eq!(mem.read_vec(0x1000, 6).unwrap(), b"nimesh");
-        assert_eq!(mem.read_vec(0x10_0010, 3).unwrap(), vec![1, 2, 3]);
-        assert_eq!(mem.read_vec(0x2000, 4).unwrap(), vec![0; 4]);
+        assert_eq!(mem.regions()[0].guest_addr(), 0x1000);
+        assert_eq!(mem.total_size(), 0x10_1000);
+        mem.write(RAM + 0x10, b"nimesh").unwrap();
+        mem.write(0x1ffd, &[1, 2, 3]).unwrap();
+        assert_eq!(mem.read_vec(RAM + 0x10, 6).unwrap(), b"nimesh");
+        assert_eq!(mem.read_vec(0x1ffd, 3).unwrap(), vec![1, 2, 3]);
+        assert_eq!(mem.read_vec(RAM + 0x2000, 4).unwrap(), vec![0; 4]);
     }
 
     #[test]
-    fn rejects_accesses_in_the_hole_or_past_the_end() {
-        let mem = GuestMemory::new(&GuestMemory::pc_layout(2 << 20)).unwrap();
-        assert!(mem.write(0xB_8000, &[1]).is_err());
-        assert!(mem.write(LEGACY_HOLE_START - 2, &[1, 2, 3, 4]).is_err());
+    fn rejects_accesses_between_regions_or_past_the_end() {
+        let mut mem = GuestMemory::new(&[(0x1000, 0x1000), (RAM, 0x2000)]).unwrap();
+        assert!(mem.write(0x4000, &[1]).is_err());
+        assert!(mem.write(0x1ffe, &[1, 2, 3]).is_err());
         let top = mem.regions().last().unwrap().end();
-        assert_eq!(top, LEGACY_HOLE_END + (2 << 20) - LEGACY_HOLE_START);
+        assert_eq!(top, RAM + 0x2000);
         assert!(mem.read_vec(top - 1, 1).is_ok());
         assert!(mem.read_vec(top, 1).is_err());
         assert!(mem.read_vec(top - 1, 2).is_err());

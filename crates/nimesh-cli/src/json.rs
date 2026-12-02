@@ -1,5 +1,4 @@
 use std::fmt::{self, Write};
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -19,14 +18,6 @@ impl Json {
 
     pub fn str(s: impl Into<String>) -> Json {
         Json::Str(s.into())
-    }
-
-    pub fn ms(d: Duration) -> Json {
-        Json::Num((d.as_secs_f64() * 1_000_000.0).round() / 1000.0)
-    }
-
-    pub fn opt_ms(d: Option<Duration>) -> Json {
-        d.map(Json::ms).unwrap_or(Json::Null)
     }
 }
 
@@ -93,11 +84,5 @@ mod tests {
             ("d", Json::Num(f64::NAN)),
         ]);
         assert_eq!(j.to_string(), r#"{"a":1,"b":[true,null],"c":"x\"y\\z\n\u0001","d":null}"#);
-    }
-
-    #[test]
-    fn durations_render_as_milliseconds() {
-        assert_eq!(Json::ms(Duration::from_micros(1500)).to_string(), "1.5");
-        assert_eq!(Json::opt_ms(None).to_string(), "null");
     }
 }

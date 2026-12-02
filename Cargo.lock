@@ -10,12 +10,5 @@ dependencies = [
 ]
 
 [[package]]
-name = "nimesh-sys"
-version = "0.1.0"
-
-[[package]]
 name = "nimesh-vmm"
 version = "0.1.0"
-dependencies = [
- "nimesh-sys",
-]

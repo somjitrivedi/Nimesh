@@ -3,8 +3,6 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-pub const COM1_BASE: u64 = 0x3f8;
-pub const COM1_LEN: u64 = 8;
 
 const REG_DATA: u64 = 0;
 const REG_IER: u64 = 1;

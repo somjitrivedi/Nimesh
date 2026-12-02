@@ -1,24 +1,14 @@
-mod args;
-mod bench;
-mod doctor;
-mod json;
-mod run;
-mod stats;
+use nimesh_cli::doctor;
 
 const USAGE: &str = "\
 nimesh - microVM sandbox
 
 usage:
-  nimesh doctor   [--json] [--kvm-device PATH]
-  nimesh run-test [--guest NAME] [--mem-mib N] [--timeout-ms N] [--input TEXT] [--json] [--quiet]
-  nimesh bench    [--iterations N] [--warmup N] [--mem-mib N] [--guest NAME] [--json]
+  nimesh doctor   [--json]
   nimesh version
   nimesh help
 
-test guests: hello, exit:<0-255>, halt, echo, mmio, spin, poke
-
-exit codes: 0 ok, 1 host or KVM error, 2 usage error, 3 guest failed or timed out,
-            4 benchmark missed the start-up target
+exit codes: 0 ok, 2 usage error
 ";
 
 fn dispatch(argv: &[String]) -> i32 {
@@ -32,8 +22,6 @@ fn dispatch(argv: &[String]) -> i32 {
             0
         }
         Some("doctor") => doctor::main(&argv[1..]),
-        Some("run-test") => run::main(&argv[1..]),
-        Some("bench") => bench::main(&argv[1..]),
         Some(other) => {
             eprintln!("error: unknown command '{other}'\n");
             eprint!("{USAGE}");
@@ -51,12 +39,16 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn argv(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
     #[test]
     fn help_version_and_unknown_commands() {
         assert_eq!(dispatch(&[]), 0);
-        assert_eq!(dispatch(&["version".to_string()]), 0);
-        assert_eq!(dispatch(&["frobnicate".to_string()]), 2);
-        assert_eq!(dispatch(&["run-test".to_string(), "--bogus".to_string()]), 2);
-        assert_eq!(dispatch(&["bench".to_string(), "--iterations".to_string(), "0".to_string()]), 2);
+        assert_eq!(dispatch(&argv(&["version"])), 0);
+        assert_eq!(dispatch(&argv(&["frobnicate"])), 2);
+        assert_eq!(dispatch(&argv(&["run-test"])), 2);
+        assert_eq!(dispatch(&argv(&["doctor", "--kvm-device", "/dev/kvm"])), 2);
     }
 }

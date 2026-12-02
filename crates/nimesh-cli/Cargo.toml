@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "nimesh_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "nimesh"
 path = "src/main.rs"
